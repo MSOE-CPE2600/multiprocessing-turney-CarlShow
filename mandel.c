@@ -43,7 +43,7 @@ int main( int argc, char *argv[] )
 	int    		image_width = 	1000;
 	int    		image_height = 	1000;
 	int    		max = 			1000;
-	int    		proc = 			1;
+	int    		proc = 			0;
 	int    		speed = 		10;
 	int    		nImages = 		50;
 
@@ -100,7 +100,7 @@ int main( int argc, char *argv[] )
 	yscale = xscale / image_width * image_height;
 
 	// Display the configuration of the image.
-	if(proc > 1)
+	if(proc > 0)
 	{
 		printf("mandel: center:(%lf, %lf) scale:(%lf, %1f) max=%d outdir=%s\niterations=%d target:(%lf, %lf) speed=%d\n"
 			,xcenter,ycenter,xscale,yscale,max,outdir,proc,xtarget,ytarget, speed);
@@ -112,41 +112,27 @@ int main( int argc, char *argv[] )
 	}
 
 	sem_t *semmy = mmap(NULL, sizeof(sem_t), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	sem_init(semmy, 1, 0);
 	int layer = 0;
-	int processes = 1; // Our number of processes
-	pid_t pid = 0; // The most recent PID stored
-	if(proc > 1)
+	if(proc > 0)
 	{
-		int pureProcess = 0; // If our processes are a power of 2
-		processes = 2;
-		for(int tempProc = proc; tempProc != 1; tempProc = tempProc >> 1) 
+		printf("Running...\n");
+		for (int i = 1; i < proc; i <<= 1) // This used to be nightmarish, now it's a *lot better.*
 		{
-			pureProcess += tempProc % 2; // If we have a number of processes that's a power of two...
-			processes *= 2;
+			pid_t pid = fork(); // Fork as needed
+			if (pid == 0)
+				layer += i;
 		}
-		if(pureProcess == 0)
-			processes /= 2; // ...Correct the value by undershooting; thus, 8 processes is 8 processes and not 16.
-		sem_init(semmy, 1, 2*processes);
-		for(int i = 1; i < processes; i = i << 1)
+		// Compute the Mandelbrot image
+		if(layer >= proc) // Avoid using unused processes
 		{
-			pid = fork();
-			layer += (pid == 0)*i;
+			exit(0);
 		}
-		sem_post(semmy);
-		if(layer >= processes) // Make sure we're not processing more than we should; benifit: no need to wait for child processes
-		{
-			return 0;
-		}
-	}
-
-	// Compute the Mandelbrot image
-	char temp[100];
-	if(processes > 1 && layer < proc)
-	{
-		int minx = (double)layer/proc*nImages;
-		int manx = (double)(layer+1)/proc*nImages;
-		printf("Process %d has started... (%d, %d)\n", layer, minx, manx);
-		for(int i = minx; i < manx; i++)
+		char temp[100];
+		int minima = (double)layer/proc*nImages;
+		int maxima = (double)(layer+1)/proc*nImages;
+		printf("Process %d has started...\t(%d, %d)\n", layer, minima, maxima);
+		for(int i = minima; i < maxima; i++)
 		{
 			// Create a raw image of the appropriate size.
 			imgRawImage* img = initRawImage(image_width,image_height);
@@ -167,9 +153,20 @@ int main( int argc, char *argv[] )
 
 			freeRawImage(img);
 		}
-		printf("Process %d has finished!\n", layer);
-		sem_wait(semmy);
-		wait(NULL);
+		if(layer != 0) // Not the topmost process
+		{
+			sem_post(semmy);
+			exit(0);
+		}
+		else // Topmost process
+		{
+			for(int i = 0; i < proc-1; i++)
+			{
+				sem_wait(semmy);
+				printf("&");
+			}
+			printf("\nAll processes have completed.\n");
+		}
 	}
 	else
 	{
