@@ -17,14 +17,24 @@
 #include <sys/wait.h>
 #include <sys/mman.h>
 #include <semaphore.h>
+#include <pthread.h>
 #include "jpegrw.h"
 
 // local routines
 static int iteration_to_color(int i, int max);
 static int iterations_at_point(double x, double y, int max);
 static void compute_image(imgRawImage *img, double xmin, double xmax,
-									double ymin, double ymax, int max);
+									double ymin, double ymax, int max, int proc);
 static void show_help();
+
+struct scriptRunner {
+	int fromX, toX;
+	double xmin, xmax, ymin, ymax;
+	imgRawImage *img;
+	int max;
+};
+
+static void* compute_slice(void* temp);
 
 int main( int argc, char *argv[] )
 {
@@ -44,13 +54,13 @@ int main( int argc, char *argv[] )
 	int    		image_height = 	1000;
 	int    		max = 			1000;
 	int    		proc = 			0;
-	int    		speed = 		10;
+	int    		subProc = 		1;
 	int    		nImages = 		50;
 
 	// For each command line argument given,
 	// override the appropriate configuration value.
 
-	while((c = getopt(argc,argv,"x:y:s:W:H:m:o:n:X:Y:N:h"))!=-1) {
+	while((c = getopt(argc,argv,"x:y:s:W:H:m:o:n:X:Y:N:S:h"))!=-1) {
 		switch(c) 
 		{
 			case 'x':
@@ -84,7 +94,7 @@ int main( int argc, char *argv[] )
 				ytarget = atof(optarg);
 				break;
 			case 'S':
-				ytarget = atoi(optarg);
+				subProc = atoi(optarg);
 				break;
 			case 'N':
 				nImages = atoi(optarg);
@@ -102,8 +112,8 @@ int main( int argc, char *argv[] )
 	// Display the configuration of the image.
 	if(proc > 0)
 	{
-		printf("mandel: center:(%lf, %lf) scale:(%lf, %1f) max=%d outdir=%s\niterations=%d target:(%lf, %lf) speed=%d\n"
-			,xcenter,ycenter,xscale,yscale,max,outdir,proc,xtarget,ytarget, speed);
+		printf("mandel: center:(%lf, %lf) scale:(%lf, %1f) max=%d outdir=%s\niterations=%d target:(%lf, %lf) processes=%d\n"
+			,xcenter,ycenter,xscale,yscale,max,outdir,proc,xtarget,ytarget,subProc);
 	}
 	else
 	{
@@ -147,23 +157,23 @@ int main( int argc, char *argv[] )
 			double distX = xcenter+(xtarget*roll);
 			double distY = ycenter+(ytarget*roll);
 			double correction = tempScale/2;
-			compute_image(img,distX-correction,distX+correction,distY-correction,distY+correction,max);
+			compute_image(img,distX-correction,distX+correction,distY-correction,distY+correction,max,subProc);
 			sprintf(temp, "%s%d%s", outdir, i, ".jpg");
 			storeJpegImageFile(img, temp);
-
 			freeRawImage(img);
 		}
 		if(layer != 0) // Not the topmost process
 		{
+			printf("#");
 			sem_post(semmy);
 			exit(0);
 		}
 		else // Topmost process
 		{
+			printf("#");
 			for(int i = 0; i < proc-1; i++)
 			{
 				sem_wait(semmy);
-				printf("&");
 			}
 			printf("\nAll processes have completed.\n");
 		}
@@ -176,7 +186,7 @@ int main( int argc, char *argv[] )
 		// Fill it black
 		setImageCOLOR(img,0);
 
-		compute_image(img,xcenter-xscale/2,xcenter+xscale/2,ycenter-yscale/2,ycenter+yscale/2,max);
+		compute_image(img,xcenter-xscale/2,xcenter+xscale/2,ycenter-yscale/2,ycenter+yscale/2,max,subProc);
 		storeJpegImageFile(img, outfile);
 
 		freeRawImage(img);
@@ -187,14 +197,10 @@ int main( int argc, char *argv[] )
 	return 0;
 }
 
-
-
-
 /*
 Return the number of iterations at point x, y
 in the Mandelbrot space, up to a maximum of max.
 */
-
 int iterations_at_point( double x, double y, int max )
 {
 	double x0 = x;
@@ -220,31 +226,38 @@ int iterations_at_point( double x, double y, int max )
 Compute an entire Mandelbrot image, writing each point to the given jpeg.
 Scale the image to the range (xmin-xmax,ymin-ymax), limiting iterations to "max"
 */
-
-void compute_image(imgRawImage* img, double xmin, double xmax, double ymin, double ymax, int max )
+void compute_image(imgRawImage* img, double xmin, double xmax, double ymin, double ymax, int max, int proc )
 {
-	int i,j;
+	pthread_t processStack[proc]; // Keeps track of ongoing threads
+	struct scriptRunner pointerStack[proc]; // Keeps track of ongoing variables
 
-	int width = img->width;
-	int height = img->height;
-
-	// For every pixel in the image...
-
-	for(j=0;j<height;j++) {
-
-		for(i=0;i<width;i++) {
-
-			// Determine the point in x,y space for that pixel.
-			double x = xmin + i*(xmax-xmin)/width;
-			double y = ymin + j*(ymax-ymin)/height;
-
-			// Compute the iterations at that point.
-			int iters = iterations_at_point(x,y,max);
-
-			// Set the pixel in the bitmap.
-			setPixelCOLOR(img,i,j,iteration_to_color(iters,max));
-		}
+	for(int i = 0; i < proc; i++)
+	{
+		struct scriptRunner temp = {(int)((double)i/proc*img->width), (int)((double)(i+1)/proc*img->width), xmin, xmax, ymin, ymax, img, max};
+		pointerStack[i] = temp;
+		pthread_create(&processStack[i], NULL, compute_slice, &pointerStack[i]);
 	}
+	for(int i = 0; i < proc; i++)
+	{
+		pthread_join(processStack[i], NULL);
+	}
+}
+
+/*
+Split the mandlebrot image into vertical slices, then compute each one individually
+*/
+void* compute_slice(void* scripter)
+{
+	struct scriptRunner use = *(struct scriptRunner*)scripter;
+	for(int j = 0; j < use.img->height; j++)
+		for(int i = use.fromX; i < use.toX; i++)
+		{
+			double x = use.xmin + (double)i*(use.xmax-use.xmin)/use.img->width;
+			double y = use.ymin + (double)j*(use.ymax-use.ymin)/use.img->height;
+			int iters = iterations_at_point(x,y,use.max);
+			setPixelCOLOR(use.img,i,j,iteration_to_color(iters,use.max));
+		}
+	return NULL;
 }
 
 
@@ -258,7 +271,7 @@ int iteration_to_color( int iters, int max )
 	int color;
 	if(iters == max)		// center area should be black
 		color = 0;
-	else 					// Make something *colourful*
+	else 					// Make something *colourful*, start blue, then begin bleeding into other colours
 		color = iters*0xF+(iters/3)*0xF00+(iters/9)*0xF0000;
 	return color;
 }
@@ -278,10 +291,10 @@ void show_help()
 	printf("-o <file>   Set output file. (default=mandel.jpg)\n");
 	printf("-h          Show this help text.\n");
 	printf("If you want to make an image sequence:");
-	printf("-n <depth>  Number of iterations. (default=1) [Make sure to set -o to a directory]\n");
+	printf("-n <depth>  Number of iterations. (default=1)\n");
 	printf("-X <coord>  X coordinate of target point to scale towards. (default=0)\n");
 	printf("-Y <coord>  Y coordinate of target point to scale towards. (default=0)\n");
-	printf("-S <speed>  Speed of zoom-in. (default=0)\n");
+	printf("-S <processes>  Number of subprocesses calculating  (default=0)\n");
 	printf("-N <outputs>  Number of generated images. (default=50)\n");
 	printf("\nSome examples are:\n");
 	printf("mandel -x -0.5 -y -0.5 -s 0.2\n");
