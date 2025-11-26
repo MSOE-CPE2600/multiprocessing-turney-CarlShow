@@ -11,7 +11,8 @@ Use: mandel
 -o  <file>      Set output file. (default=mandel.jpg)
 -h              Show this help text.
 If you want to make an image sequence:
--n  <depth>     Number of iterations. (default=1) [Make sure to set -o to a directory]
+-n  <depth>     Number of processes. (default=1)
+-S  <subprcess> Number of threads. (default=1)
 -X  <coord>     X coordinate of target point to scale towards. (default=0)
 -Y  <coord>     Y coordinate of target point to scale towards. (default=0)
 -N  <outputs>   Number of generated images. (default=50)
@@ -21,12 +22,19 @@ Some examples are:
 ./mandel -x 0.286932 -y 0.014287 -s .0005 -m 1000\n
 
 Standard benchmarks -- 16 *processors*, 50 images, 1000 
-1 process: 2 minutes.
-2 processes: 1 minute, 45 seconds.
-5 processes: 1 minute.
-10 processes: 36 seconds.
-20 processes: 27 seconds.
-50 processes: 20 seconds.
+Forks are done prior to image calculation, meaning each fork is responsible for some number of images, 
+while threads are done during image calculation, making each process responsible to some portion of an image.
+
+    	    1 thread	2 threads	5 threads	10 threads	20 threads	50 threads
+1 fork	    3m, 34s	    2m, 20s	    1m, 18s	    50s	        42s	        31s
+2 forks	    3m, 6s	    1m, 48s	    1m      	40s	        43s	        31s
+5 forks	    1m, 41s	    58s	        42s	        35s	        39s	        35s
+10 forks	58s	        36s	        37s	        39s	        39s	        33s
+20 forks	41s	        32s         39s	        36s	        38s	        34s
+50 forks	31s	        35s	        38s	        35s	        38s	        37s
+
+For the most part, multithreading is more efficient than forks, but both present diminishing returns when used in conjunction
+Attempt using just forks or just threads, mixing the two can give a higher performance cost at no benifit.
 
 ![Alt text](TimeVersusProcess.png "A graphic of the above data")
 
